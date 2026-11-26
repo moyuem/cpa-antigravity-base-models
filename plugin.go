@@ -569,6 +569,7 @@ func (st *runtimeState) filterModelList(body []byte) ([]byte, bool) {
 		}
 		ids := make([]string, len(items))
 		present := make(map[string]struct{}, len(items))
+		agyPresent := make(map[string]struct{})
 		agyNames := make(map[string]bool)
 		for i, item := range items {
 			ids[i] = entryID(item)
@@ -576,10 +577,18 @@ func (st *runtimeState) filterModelList(body []byte) ([]byte, bool) {
 				present[ids[i]] = struct{}{}
 			}
 			if st.normalizeAgy && agyListEntry(item, ids[i]) {
+				agyPresent[ids[i]] = struct{}{}
 				prefix, name, _ := splitAgyName(ids[i])
 				base, _ := agyEffortName(name)
 				if !st.agyDisabled(base) {
 					agyNames[prefix+base] = true
+				}
+			}
+		}
+		if st.normalizeAgy && agyNames["gemini-3.8-flash"] {
+			for _, id := range []string{"gemini-3.8-flash", "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"} {
+				if _, exists := present[id]; exists {
+					agyPresent[id] = struct{}{}
 				}
 			}
 		}
@@ -603,7 +612,7 @@ func (st *runtimeState) filterModelList(body []byte) ([]byte, bool) {
 			id := ids[i]
 			if st.normalizeAgy && isAgy {
 				var rewritten bool
-				item, id, rewritten = st.normalizeAgyEntry(item, id, present)
+				item, id, rewritten = st.normalizeAgyEntry(item, id, agyPresent)
 				listChanged = listChanged || rewritten
 			}
 			if agyNames[id] && seen[id] {

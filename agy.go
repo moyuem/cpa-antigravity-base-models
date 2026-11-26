@@ -8,12 +8,13 @@ import (
 // agy prefixes identify the CLI plugin, not CPA's native antigravity provider.
 func hasAgyPrefix(id string) bool {
 	prefix, _, _ := splitModel(id)
-	return strings.HasSuffix(normalizeID(prefix), "agy/")
+	prefix = normalizeID(prefix)
+	return prefix == "agy/" || strings.HasSuffix(prefix, "/agy/")
 }
 
 func splitAgyName(id string) (prefix, base, suffix string) {
 	prefix, base, suffix = splitModel(id)
-	if strings.HasSuffix(normalizeID(prefix), "agy/") {
+	if hasAgyPrefix(id) {
 		prefix = prefix[:len(prefix)-len("agy/")]
 	}
 	return
@@ -26,7 +27,7 @@ func agyEffortName(name string) (string, string) {
 		{"extra-high", "xhigh"}, {"x-high", "xhigh"}, {"xhigh", "xhigh"},
 		{"medium", "medium"}, {"high", "high"}, {"low", "low"}, {"med", "medium"}, {"max", "max"},
 	} {
-		if strings.HasSuffix(normalizeID(name), "-"+pair[0]) {
+		if len(name) > len(pair[0])+1 && strings.HasSuffix(normalizeID(name), "-"+pair[0]) {
 			return name[:len(name)-len(pair[0])-1], pair[1]
 		}
 	}
@@ -78,6 +79,9 @@ func (st *runtimeState) resolveAgyTarget(requested string) (string, bool) {
 }
 
 func agyListEntry(raw json.RawMessage, id string) bool {
+	if id == "" {
+		return false
+	}
 	if hasAgyPrefix(id) {
 		return true
 	}

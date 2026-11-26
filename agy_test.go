@@ -152,6 +152,20 @@ func TestAgyFilterBoundaries(t *testing.T) {
 	if got, ok := st.resolveAgyTarget("new-family"); !ok || got != "agy/new-family-low" {
 		t.Fatalf("%s %v", got, ok)
 	}
+	// A similarly named account prefix must not be mistaken for agy/.
+	input = []byte(`{"data":[{"id":"notagy/new-model-high"}]}`)
+	if _, changed := st.filterModelList(input); changed {
+		t.Fatal("unrelated prefix was rewritten")
+	}
+	// A model from another provider is not evidence of an agy base registration.
+	st.filterModelList([]byte(`{"data":[{"id":"new-family"},{"id":"agy/new-family-high"}]}`))
+	if got, _ := st.resolveAgyTarget("new-family"); got != "agy/new-family-high" {
+		t.Fatalf("route selected unrelated provider's base: %s", got)
+	}
+	st.filterModelList([]byte(`{"models":[{"name":"models/team/agy/new-model"},{"name":"models/team/agy/new-model-low"}]}`))
+	if got, _ := st.resolveAgyTarget("team/new-model(low)"); got != "team/agy/new-model(low)" {
+		t.Fatalf("account prefix lost: %s", got)
+	}
 }
 
 func TestAgyCatalogConcurrentRoutes(t *testing.T) {
