@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "antigravity-base-models",
+      "name": "Antigravity Base Models",
+      "description": "Expose Antigravity base model names while preserving native thinking-level selection.",
+      "author": "antigravity-base-models contributors",
+      "version": "0.1.0",
+      "repository": "https://github.com/moyuem/cpa-antigravity-base-models",
+      "tags": ["antigravity", "models", "thinking"]
+    }
+  ]
+}

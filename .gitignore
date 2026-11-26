@@ -1,0 +1,27 @@
+# Generated artifacts and local configuration never belong in source control.
+/dist/
+/release/
+/.review/
+*.dll
+*.so
+*.dylib
+*.exe
+*.test
+*.log
+.env
+.env.*
+config.yaml
+config.yml
+auths/
+credentials/
+*.pem
+*.key
+AGENTS.md
+CLAUDE.md
+.agents/
+.codex/
+.claude/
+prompts/
+*prompt*.md
+*prompt*.txt
+__pycache__/
