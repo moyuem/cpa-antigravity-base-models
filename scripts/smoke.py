@@ -35,11 +35,15 @@ def rpc(method, payload, success=True):
     return data.get("result", data.get("error"))
 
 registration = rpc("plugin.register", {"schema_version": 10})
-assert registration["metadata"]["Version"] == "0.1.0"
+assert registration["metadata"]["Version"] == "0.2.0"
 assert registration["capabilities"]["model_router"]
 route = rpc("model.route", {"RequestedModel": "gemini-4-carbon(low)",
                             "AvailableProviders": ["antigravity"]})
 assert route["TargetModel"] == "gemini-4-carbon-high(low)"
+route = rpc("model.route", {"RequestedModel": "gemini-4-neon(xhigh)",
+                            "AvailableProviders": ["agy"]})
+assert route["Target"] == "agy"
+assert route["TargetModel"] == "agy/gemini-4-neon(xhigh)"
 assert not rpc("model.route", {"RequestedModel": "gemini-4-carbon",
                                "AvailableProviders": []})["Handled"]
 assert rpc("unknown", {}, False)["code"] == "unknown_method"

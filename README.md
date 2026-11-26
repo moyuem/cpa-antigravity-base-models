@@ -1,10 +1,39 @@
 # antigravity-base-models
 
-一个 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（CPA）动态库插件。它解决的问题是：通过 OAuth 反代 Antigravity 时，模型名里带着思考强度（比如 `gemini-4-carbon-high`、`gemini-4-neon-xhigh`），所以不同强度看起来像是不同的模型。
+一个 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（CPA）模型整理插件。它同时支持 CPA 内置 Antigravity OAuth 通道和 [cliproxy-antigravity](https://github.com/adeebahmad01/cliproxy-antigravity) 的 `agy` CLI 通道：合并思考强度后缀，并去掉 CLI 通道模型列表中的 `agy/` 前缀。
 
-装上插件之后，客户端看到的是不带后缀的基础名，比如 `gemini-4-carbon`，思考强度按正常方式在请求里指定：`reasoning_effort`、`thinkingConfig.thinkingLevel`、`output_config.effort`，或者 CPA 的 `模型名(low)` 后缀写法。
+装上插件之后，客户端看到的是基础名，比如 `gemini-4-carbon`，思考强度通过请求参数或 CPA 的 `模型名(low)` 写法指定。内置 Antigravity 支持 `reasoning_effort`、`thinkingConfig.thinkingLevel`、`output_config.effort`；CLI 通道的能力和限制见下文。
 
-## 原理
+## 同时整理 agy CLI 模型（v0.2.0）
+
+保留原来的 `cliproxy-antigravity` 插件及账号配置，只更新本整理插件。默认启用 `normalize_agy_models: true`：
+
+| 原列表 | 整理后 |
+| --- | --- |
+| `agy/gpt-oss-120b`、`agy/gpt-oss-120b-medium` | `gpt-oss-120b` |
+| `agy/claude-sonnet-5-5` 及 `-low/-medium/-high` | `claude-sonnet-5-5` |
+| `agy/claude-opus-5-5` 及 `-low/-medium/-high` | `claude-opus-5-5` |
+| `agy/gemini-4-neon` 及 `-low/-medium/-high/-xhigh` | `gemini-4-neon` |
+| `agy/gemini-3.8-flash`、无前缀 Flash 及其强度变体 | `gemini-3.8-flash`（去重） |
+| `agy/gemini-pro-orchestrator-argon` | `gemini-pro-orchestrator-argon`（独立保留） |
+| `agy/gemini-3.5-flash-lite`、`agy/gemini-3.8-flash-tiered` | 只去 `agy/`，保留 `lite`、`tiered` |
+| `agy/default` | `default` |
+
+GPT、两个 Claude、五个 Gemini 强度模型和三个 orchestrator 入口合计整理为 11 个基础名；账号还提供 `default` 或其他模型时也会保留。处理 OpenAI/Claude 的 `data` 列表，以及 Gemini/Codex 的 `models` 列表。不修改原插件源码，不读取账号文件、不缓存提示词。
+
+### 路由和强度
+
+- 只有 `agy` 账号时，基础名会转回原插件已注册的 `agy/…` 名称，通过 CPA 的账号选择路径执行，不绕过账号权限。
+- 两个通道同时可用时，已有内置映射默认优先 `antigravity`。如希望同名模型优先使用 CLI，设置 `preferred_provider: agy`；这会改变请求使用的账号通道。显式请求 `agy/…` 始终保持 CLI 通道。
+- Gemini/GPT 请求可使用基础名加 `reasoning_effort`，或 `gemini-4-neon(xhigh)`。各模型实际支持的强度由已安装的 CLI 决定；本插件不把所有强度都声明为可用。
+- **Claude 限制**：核对的原插件 v0.7.1 会剥离模型强度后缀，且清空 Claude 的 effort。仅更新本整理插件能够合并 Claude 列表，但不能修复 CLI 通道的 Claude 强度切换；不能把列表合并理解为强度已生效。内置 Antigravity 通道的 Claude 强度逻辑不受影响。
+- orchestrator 模型独立保留；原插件不会为它们发送 `--effort`。
+- 常见基础名在重启后可直接请求；其他新模型的映射从模型列表学习，重启或重新配置后需先刷新列表。映射只保存在内存，模型/账号可用性仍由 CPA 校验。
+- `disabled_models` 会同时排除对应 CLI 基础名的整理与路由。`include_claude` 和 `models` 只控制原有内置 Antigravity 注册；`hide_suffixed_models` 控制内置通道，CLI 去前缀与合并由 `normalize_agy_models` 控制。
+
+例如请求 `gemini-4-neon` 并设置 `reasoning_effort: low`，CLI 通道最终使用 `--model gemini-4-neon --effort low`。更新后刷新客户端模型缓存；之前手工保存的 `agy/…` 名称仍可直接使用。
+
+## 内置 Antigravity 原理
 
 CPA 的 antigravity executor 其实已经会根据请求里的思考强度切换上游变体。它用的是账号 `fetchAvailableModels` 返回的 `groupedModels`（`SelectAntigravityModel` / `selectThinkingVariant`）：请求 `gemini-4-carbon-high` 并带上 `reasoning_effort: low`，实际发到上游的是 `gemini-4-carbon-low`。所以问题只在“命名”上，插件只做三件事，不改 CPA 源码：
 
@@ -85,6 +114,8 @@ plugins:
          enabled: true
          priority: 1
          # 以下都是可选项，写出来的是默认值
+         normalize_agy_models: true     # 同时整理 cliproxy-antigravity 的 agy/ 模型
+         preferred_provider: antigravity # 同名模型通道优先级；可改为 agy
          hide_suffixed_models: true      # 列表里隐藏 gemini-4-carbon-high 这类带后缀的 ID（请求仍可用）
          prune_unavailable_models: true  # 账号里没有目标模型时，不展示对应的基础名
          accept_level_names: true        # 接受 gemini-4-carbon-low 这类写法，等同于 gemini-4-carbon-high(low)
@@ -126,7 +157,7 @@ plugins:
 
 - 同名模型会被插件接管。例如你同时配置了 Gemini API Key，它也提供 `gemini-3.8-flash`，那么插件会把这个名字的请求全部路由到 Antigravity。遇到这种情况，用 `disabled_models` 把冲突的基础名排除掉。
 - 按思考强度切换上游变体，靠的是 CPA 原生能力和账号模型目录里的 `groupedModels`。如果账号目录里没有分组信息，CPA 只会把强度写进 `thinkingLevel`，模型 ID 保持 `-high`。这和直接请求旧 ID 的行为完全一样。
-- `model_router` 每次请求都会收到完整的请求体（这是 CPA 插件接口决定的）。插件只读模型名，不解析请求体，但 CPA 主进程序列化请求体仍有少量开销。开启 `hide_suffixed_models` 或 `prune_unavailable_models` 时，非流式执行响应也会经过一次插件调用，插件会立即跳过。如果这部分开销也不想要，可以把两项都设为 `false`，插件就不会注册响应拦截能力。
+- `model_router` 每次请求都会收到完整的请求体（这是 CPA 插件接口决定的）。插件只读模型名，不解析请求体，但 CPA 主进程序列化请求体仍有少量开销。开启任一列表整理功能时，非流式执行响应也会经过一次插件调用，插件会立即跳过。将 `normalize_agy_models`、`hide_suffixed_models`、`prune_unavailable_models` 三项都设为 `false` 才会关闭响应拦截能力。
 - 默认映射是写死在代码里的。如果 CPA 以后新增了带后缀的 Antigravity 模型，用 `models` 配置项补上即可。
 - 如果上游以后内置相同功能，应先确认是否仍需此插件，避免模型路由重复接管。
 - CLIProxyAPIHome（`home.enabled`）模式没有测试过。
@@ -134,6 +165,8 @@ plugins:
 ## 发布与隐私
 
 GitHub Actions（自动测试与构建工作流）在 Linux、Windows 上运行 `go test -race`、`go vet`、格式检查和动态库加载测试。推送与 `plugin.go` / `registry.json` 版本一致的 `v` 标签后，工作流生成 `<插件ID>_<版本>_<系统>_<架构>.zip` 和 `checksums.txt`，发布到 GitHub Releases。ZIP 根目录仅包含插件动态库。
+
+Linux 工作流还编译原始 `cliproxy-antigravity` 提交 `f8aab11d628de0b054d82dd998f5e06144d72f17`，使用两个实际动态库和模拟 CLI 检查列表去重、去前缀、Gemini/GPT 强度命令参数及 Claude 默认调用。该离线测试不需要真实账号，也不代表已验证真实 CPA 部署、上游服务或 Claude 强度切换。第三方源码只用于构建测试，不放入本仓库和发布包。
 
 仓库不包含本机 `dist/`、运行配置、OAuth 凭据、访问令牌、日志、个人路径或模型提示词；提交前仍应检查实际暂存内容，不能仅依赖 `.gitignore`。构建使用 `-trimpath` 去除 Go 本地源码路径。插件不内置提示词，不主动联网或写入请求日志；其运行时依然受 CPA 插件调用接口约束。
 

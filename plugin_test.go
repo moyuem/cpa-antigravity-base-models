@@ -144,10 +144,10 @@ func TestFilterModelListPrune(t *testing.T) {
 	if !changed || !strings.Contains(string(out), "argon") || strings.Contains(string(out), "carbon-high") {
 		t.Errorf("hide-only output = %s", out)
 	}
-	if _, changed = mustState(t, "prune_unavailable_models: false\nhide_suffixed_models: false\n").filterModelList(body); changed {
+	if _, changed = mustState(t, "normalize_agy_models: false\nprune_unavailable_models: false\nhide_suffixed_models: false\n").filterModelList(body); changed {
 		t.Error("filter disabled should not change")
 	}
-	reg, err := handleRegister(mustJSON(t, lifecycleRequest{ConfigYAML: []byte("prune_unavailable_models: false\nhide_suffixed_models: false\n")}))
+	reg, err := handleRegister(mustJSON(t, lifecycleRequest{ConfigYAML: []byte("normalize_agy_models: false\nprune_unavailable_models: false\nhide_suffixed_models: false\n")}))
 	if err != nil || reg.(registration).Capabilities.ResponseInterceptor {
 		t.Errorf("response interceptor should be off: %+v %v", reg, err)
 	}

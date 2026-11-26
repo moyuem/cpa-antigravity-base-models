@@ -48,6 +48,20 @@ jobs:
           go build -trimpath -buildvcs=false -ldflags='-s -w' -buildmode=c-shared -o dist/${{ matrix.goos }}/amd64/antigravity-base-models.${{ matrix.ext }} .
       - name: Load and exercise native library
         run: python scripts/smoke.py dist/${{ matrix.goos }}/amd64/antigravity-base-models.${{ matrix.ext }}
+      - name: Fetch pinned agy plugin for offline integration
+        if: matrix.goos == 'linux'
+        uses: actions/checkout@v4
+        with:
+          repository: adeebahmad01/cliproxy-antigravity
+          ref: f8aab11d628de0b054d82dd998f5e06144d72f17
+          path: .integration-upstream
+          persist-credentials: false
+      - name: Test both plugins with a mock agy CLI
+        if: matrix.goos == 'linux'
+        shell: bash
+        run: |
+          (cd .integration-upstream && go build -trimpath -buildvcs=false -buildmode=c-shared -o "$RUNNER_TEMP/cliproxy-antigravity.so" .)
+          python scripts/agy_integration.py dist/linux/amd64/antigravity-base-models.so "$RUNNER_TEMP/cliproxy-antigravity.so"
       - name: Package
         run: python scripts/package.py ${{ matrix.goos }} amd64
       - uses: actions/upload-artifact@v4

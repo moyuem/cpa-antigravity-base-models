@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"gopkg.in/yaml.v3"
@@ -12,7 +13,7 @@ import (
 
 const (
 	pluginName    = "antigravity-base-models"
-	pluginVersion = "0.1.0"
+	pluginVersion = "0.2.0"
 
 	// maxSchemaVersion is the newest RPC schema this plugin understands.
 	maxSchemaVersion uint32 = 10
@@ -39,6 +40,8 @@ type modelMapping struct {
 }
 
 type pluginConfig struct {
+	NormalizeAgy       *bool          `yaml:"normalize_agy_models"`
+	PreferredProvider  string         `yaml:"preferred_provider"`
 	HideSuffixedModels *bool          `yaml:"hide_suffixed_models"`
 	PruneUnavailable   *bool          `yaml:"prune_unavailable_models"`
 	AcceptLevelNames   *bool          `yaml:"accept_level_names"`
@@ -47,8 +50,15 @@ type pluginConfig struct {
 	Models             []modelMapping `yaml:"models"`
 }
 
-// runtimeState is an immutable snapshot swapped atomically on reconfigure.
+// runtimeState holds immutable configuration plus a concurrent learned alias
+// cache. Reconfigure atomically replaces both configuration and cache.
 type runtimeState struct {
+	normalizeAgy      bool
+	preferredProvider string
+	disabled          map[string]struct{}
+	// Additional aliases learned from actual agy model-list entries. The host
+	// remains responsible for checking account availability on every request.
+	agyAliases       sync.Map
 	hideSuffixed     bool
 	pruneUnavailable bool
 	acceptLevelNames bool
@@ -118,18 +128,27 @@ func buildState(configYAML []byte) (*runtimeState, error) {
 		return nil, errParse
 	}
 	st := &runtimeState{
-		hideSuffixed:     boolOr(cfg.HideSuffixedModels, true),
-		pruneUnavailable: boolOr(cfg.PruneUnavailable, true),
-		acceptLevelNames: boolOr(cfg.AcceptLevelNames, true),
-		byBase:           make(map[string]*modelMapping),
-		byLevelName:      make(map[string]levelAlias),
-		hidden:           make(map[string]string),
+		normalizeAgy:      boolOr(cfg.NormalizeAgy, true),
+		preferredProvider: strings.ToLower(strings.TrimSpace(cfg.PreferredProvider)),
+		hideSuffixed:      boolOr(cfg.HideSuffixedModels, true),
+		pruneUnavailable:  boolOr(cfg.PruneUnavailable, true),
+		acceptLevelNames:  boolOr(cfg.AcceptLevelNames, true),
+		byBase:            make(map[string]*modelMapping),
+		byLevelName:       make(map[string]levelAlias),
+		hidden:            make(map[string]string),
+	}
+	if st.preferredProvider == "" {
+		st.preferredProvider = antigravityProvider
+	}
+	if st.preferredProvider != antigravityProvider && st.preferredProvider != "agy" {
+		return nil, fmt.Errorf("preferred_provider must be antigravity or agy")
 	}
 	includeClaude := boolOr(cfg.IncludeClaude, true)
 	disabled := make(map[string]struct{}, len(cfg.DisabledModels))
 	for _, id := range cfg.DisabledModels {
 		disabled[normalizeID(id)] = struct{}{}
 	}
+	st.disabled = disabled
 
 	candidates := cfg.Models
 	if len(candidates) == 0 {
@@ -376,6 +395,8 @@ func handleRegister(raw []byte) (any, error) {
 			Author:           "antigravity-base-models contributors",
 			GitHubRepository: "https://github.com/moyuem/cpa-antigravity-base-models",
 			ConfigFields: []configField{
+				{Name: "normalize_agy_models", Type: "boolean", Default: true, Description: "Remove agy/ from cliproxy-antigravity model listings and combine thinking-level aliases; route the clean names back through agy account selection."},
+				{Name: "preferred_provider", Type: "string", Default: "antigravity", Description: "For names shared by both providers, prefer antigravity (default) or agy. Explicit agy/ names always keep agy."},
 				{Name: "hide_suffixed_models", Type: "boolean", Default: true, Description: "Hide the level-suffixed Antigravity IDs (e.g. gemini-4-carbon-high) from model list responses. Requests that use them keep working."},
 				{Name: "prune_unavailable_models", Type: "boolean", Default: true, Description: "Drop a base name from model list responses when its target ID is not listed (no loaded Antigravity account offers it)."},
 				{Name: "accept_level_names", Type: "boolean", Default: true, Description: "Accept '<base>-<level>' names such as gemini-4-carbon-low and route them as '<target>(<level>)'."},
@@ -430,7 +451,26 @@ func handleModelRoute(raw []byte) (any, error) {
 	if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
 		return nil, fmt.Errorf("decode model route request: %w", errUnmarshal)
 	}
-	target, ok := currentState().resolveTarget(req.RequestedModel)
+	st := currentState()
+	agyTarget, agyOK := st.resolveAgyTarget(req.RequestedModel)
+	agyAvailable := containsFold(req.AvailableProviders, "agy")
+	nativeAvailable := req.AvailableProviders == nil || containsFold(req.AvailableProviders, antigravityProvider)
+	if agyOK && agyAvailable && (st.preferredProvider == "agy" || !nativeAvailable || hasAgyPrefix(req.RequestedModel)) {
+		return routedModel(req.RequestedModel, "agy", agyTarget), nil
+	}
+	target, ok := st.resolveTarget(req.RequestedModel)
+	if hasAgyPrefix(req.RequestedModel) {
+		// Never reinterpret a request explicitly addressed to the CLI as native OAuth.
+		return modelRouteResponse{Handled: false}, nil
+	}
+	_, nativeName, _ := splitModel(req.RequestedModel)
+	if _, nativeTarget := st.hidden[normalizeID(nativeName)]; nativeTarget && nativeAvailable && st.preferredProvider == antigravityProvider {
+		// Legacy native target IDs already have a valid host route.
+		return modelRouteResponse{Handled: false}, nil
+	}
+	if (!ok || !nativeAvailable) && agyOK && agyAvailable {
+		return routedModel(req.RequestedModel, "agy", agyTarget), nil
+	}
 	if !ok {
 		return modelRouteResponse{Handled: false}, nil
 	}
@@ -438,13 +478,17 @@ func handleModelRoute(raw []byte) (any, error) {
 		// No Antigravity credential is loaded; let the normal resolution run.
 		return modelRouteResponse{Handled: false}, nil
 	}
+	return routedModel(req.RequestedModel, antigravityProvider, target), nil
+}
+
+func routedModel(requested, provider, target string) modelRouteResponse {
 	return modelRouteResponse{
 		Handled:     true,
 		TargetKind:  "provider",
-		Target:      antigravityProvider,
+		Target:      provider,
 		TargetModel: target,
-		Reason:      pluginName + ": " + req.RequestedModel + " -> " + target,
-	}, nil
+		Reason:      pluginName + ": " + requested + " -> " + target,
+	}
 }
 
 func containsFold(list []string, want string) bool {
@@ -496,7 +540,7 @@ func handleResponseIntercept(raw []byte) (any, error) {
 }
 
 func (st *runtimeState) needsModelListFilter() bool {
-	return st != nil && (st.hideSuffixed || st.pruneUnavailable) && len(st.mappings) > 0
+	return st != nil && (st.normalizeAgy || ((st.hideSuffixed || st.pruneUnavailable) && len(st.mappings) > 0))
 }
 
 // filterModelList rewrites the "data" (OpenAI/Claude) and "models"
@@ -525,20 +569,51 @@ func (st *runtimeState) filterModelList(body []byte) ([]byte, bool) {
 		}
 		ids := make([]string, len(items))
 		present := make(map[string]struct{}, len(items))
+		agyNames := make(map[string]bool)
 		for i, item := range items {
 			ids[i] = entryID(item)
 			if ids[i] != "" {
 				present[ids[i]] = struct{}{}
 			}
+			if st.normalizeAgy && agyListEntry(item, ids[i]) {
+				prefix, name, _ := splitAgyName(ids[i])
+				base, _ := agyEffortName(name)
+				if !st.agyDisabled(base) {
+					agyNames[prefix+base] = true
+				}
+			}
 		}
-		kept := items[:0:0]
+		kept := make([]json.RawMessage, 0, len(items))
+		seen := make(map[string]bool)
+		listChanged := false
 		for i, item := range items {
-			if st.dropListEntry(ids[i], present) {
+			isAgy := agyListEntry(item, ids[i])
+			// Gemini/Codex catalogs can omit owned_by. These four bare aliases
+			// are also emitted by the CLI plugin's builtin catalog.
+			if st.normalizeAgy && agyNames["gemini-3.8-flash"] {
+				switch ids[i] {
+				case "gemini-3.8-flash", "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high":
+					isAgy = true
+				}
+			}
+			if !isAgy && st.dropListEntry(ids[i], present) {
+				listChanged = true
 				continue
 			}
+			id := ids[i]
+			if st.normalizeAgy && isAgy {
+				var rewritten bool
+				item, id, rewritten = st.normalizeAgyEntry(item, id, present)
+				listChanged = listChanged || rewritten
+			}
+			if agyNames[id] && seen[id] {
+				listChanged = true
+				continue
+			}
+			seen[id] = true
 			kept = append(kept, item)
 		}
-		if len(kept) == len(items) {
+		if !listChanged {
 			continue
 		}
 		encoded, errMarshal := json.Marshal(kept)
